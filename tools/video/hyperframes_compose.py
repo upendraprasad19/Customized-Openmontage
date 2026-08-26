@@ -241,13 +241,68 @@ class HyperFramesCompose(BaseTool):
 
     _NODE_FLOOR_MAJOR = 22
     _NPM_PACKAGE = "hyperframes"  # published npm name (NOT @hyperframes/cli — that's 404)
-    # Process-level cache for the npm resolve check. Shape:
-    #   {"version": "0.4.5"}   → package resolves
-    #   {"error": "<short>"}   → resolution failed (offline, unpublished, etc.)
-    # We cache per-process so the first call pays ~2-5s and subsequent calls
-    # (get_info spam from the registry) are free.
+
+    # Probe timeouts, set from measurement rather than guesswork.
+    #   `npm view hyperframes version`   ~4.5s warm   (old cap 5s  -> coin flip)
+    #   `npx hyperframes doctor --json`  29-37s warm  (old cap 20s -> could
+    #                                                  never succeed here)
+    # `doctor` is expensive because it probes the whole environment, so it
+    # needs real headroom for load spikes and a cold npx cache. The caching
+    # below means each is paid at most once per process.
+    _NPM_TIMEOUT_SECONDS = 15
+    _CLI_TIMEOUT_SECONDS = 90
+
+    # How long an *indeterminate* probe result is reused before we retry.
+    _INDETERMINATE_TTL_SECONDS = 60
+
+    # Process-level cache for the probes. Shape:
+    #   {"version": "0.4.5"}   → package resolves          (definitive)
+    #   {"status": "ok"}       → CLI starts                (definitive)
+    #   {"error": "<short>"}   → failed                    (see `indeterminate`)
+    #
+    # A failure is only a real answer when we actually got one: a 404, a missing
+    # binary, a crashing CLI. A timeout or a network error is *not* an answer —
+    # it means "unknown". Those two used to be cached identically and forever,
+    # so a single slow moment made the runtime read UNAVAILABLE for the whole
+    # process, with nothing able to clear it. That false negative propagates
+    # into `render_engines` and gets written to the decision log as
+    # "runtime not available on this machine", which is simply untrue.
+    #
+    # Definitive results are cached for the process. Indeterminate ones carry a
+    # monotonic timestamp and expire, so the next preflight retries — while
+    # still absorbing the burst of get_info() calls the registry makes.
     _npm_resolve_cache: Optional[dict[str, str]] = None
+    _npm_resolve_cached_at: Optional[float] = None
     _cli_probe_cache: Optional[dict[str, str]] = None
+    _cli_probe_cached_at: Optional[float] = None
+
+    @staticmethod
+    def _is_indeterminate(result: Optional[dict[str, str]]) -> bool:
+        """True when a cached failure means 'unknown', not 'no'."""
+        return bool(result) and "indeterminate" in result
+
+    @classmethod
+    def _cache_is_fresh(cls, result: Optional[dict[str, str]], cached_at: Optional[float]) -> bool:
+        """Definitive results never go stale; indeterminate ones expire."""
+        if result is None:
+            return False
+        if not cls._is_indeterminate(result):
+            return True
+        if cached_at is None:
+            return False
+        return (time.monotonic() - cached_at) < cls._INDETERMINATE_TTL_SECONDS
+
+    @classmethod
+    def _store_npm(cls, result: dict[str, str]) -> dict[str, str]:
+        cls._npm_resolve_cache = result
+        cls._npm_resolve_cached_at = time.monotonic()
+        return result
+
+    @classmethod
+    def _store_cli(cls, result: dict[str, str]) -> dict[str, str]:
+        cls._cli_probe_cache = result
+        cls._cli_probe_cached_at = time.monotonic()
+        return result
 
     @classmethod
     def _node_major_version(cls) -> Optional[int]:
@@ -281,47 +336,55 @@ class HyperFramesCompose(BaseTool):
 
         Returns {"version": "X.Y.Z"} on success, {"error": "<short>"} on any
         failure (404, timeout, network error, npm missing). Never raises.
+
+        Failures that mean "unknown" rather than "no" also carry
+        ``indeterminate: True`` and are only cached briefly, so a transient
+        registry stall cannot pin the runtime to UNAVAILABLE for the process.
         """
-        if cls._npm_resolve_cache is not None:
+        if cls._cache_is_fresh(cls._npm_resolve_cache, cls._npm_resolve_cached_at):
             return cls._npm_resolve_cache
 
         npm = shutil.which("npm")
         if not npm:
-            cls._npm_resolve_cache = {"error": "npm not on PATH"}
-            return cls._npm_resolve_cache
+            return cls._store_npm({"error": "npm not on PATH"})
 
         try:
             proc = subprocess.run(
                 [npm, "view", cls._NPM_PACKAGE, "version"],
                 capture_output=True,
                 text=True,
-                timeout=5,
+                timeout=cls._NPM_TIMEOUT_SECONDS,
             )
         except subprocess.TimeoutExpired:
-            cls._npm_resolve_cache = {"error": "timeout (5s) — offline or slow registry"}
-            return cls._npm_resolve_cache
+            # Not an answer — the registry simply did not reply in time.
+            return cls._store_npm({
+                "error": (
+                    f"npm registry did not respond within "
+                    f"{cls._NPM_TIMEOUT_SECONDS}s; availability unverified. "
+                    f"Retry, or run `make hyperframes-warm`."
+                ),
+                "indeterminate": True,
+            })
         except (OSError, subprocess.SubprocessError) as e:
-            cls._npm_resolve_cache = {"error": f"npm view failed: {type(e).__name__}"}
-            return cls._npm_resolve_cache
+            return cls._store_npm({
+                "error": f"npm view could not run ({type(e).__name__}); availability unverified",
+                "indeterminate": True,
+            })
 
         if proc.returncode != 0:
             stderr = (proc.stderr or "").strip()
             # Most common failure is 404 (package unpublished or name wrong).
             if "404" in stderr or "E404" in stderr:
-                cls._npm_resolve_cache = {
+                return cls._store_npm({
                     "error": f"npm package `{cls._NPM_PACKAGE}` not found (404)"
-                }
-            else:
-                tail = stderr.splitlines()[-1][:200] if stderr else f"exit {proc.returncode}"
-                cls._npm_resolve_cache = {"error": f"npm view failed: {tail}"}
-            return cls._npm_resolve_cache
+                })
+            tail = stderr.splitlines()[-1][:200] if stderr else f"exit {proc.returncode}"
+            return cls._store_npm({"error": f"npm view failed: {tail}"})
 
         version = (proc.stdout or "").strip()
         if not version:
-            cls._npm_resolve_cache = {"error": "npm view returned empty version"}
-        else:
-            cls._npm_resolve_cache = {"version": version}
-        return cls._npm_resolve_cache
+            return cls._store_npm({"error": "npm view returned empty version"})
+        return cls._store_npm({"version": version})
 
     @classmethod
     def _probe_cli(cls) -> dict[str, str]:
@@ -332,35 +395,42 @@ class HyperFramesCompose(BaseTool):
         CLI command crashes during bootstrap. Provider preflight must not call
         that state available.
         """
-        if cls._cli_probe_cache is not None:
+        if cls._cache_is_fresh(cls._cli_probe_cache, cls._cli_probe_cached_at):
             return cls._cli_probe_cache
 
         npx = shutil.which("npx")
         if not npx:
-            cls._cli_probe_cache = {"error": "npx not on PATH"}
-            return cls._cli_probe_cache
+            return cls._store_cli({"error": "npx not on PATH"})
 
         try:
             proc = subprocess.run(
                 [npx, "--yes", cls._NPM_PACKAGE, "doctor", "--json"],
                 capture_output=True,
                 text=True,
-                timeout=20,
+                timeout=cls._CLI_TIMEOUT_SECONDS,
             )
         except subprocess.TimeoutExpired:
-            cls._cli_probe_cache = {"error": "doctor timed out after 20s"}
-            return cls._cli_probe_cache
+            # Usually a cold npx cache still downloading the package, not a
+            # broken CLI. Unknown, not "no".
+            return cls._store_cli({
+                "error": (
+                    f"`hyperframes doctor` did not finish within "
+                    f"{cls._CLI_TIMEOUT_SECONDS}s; availability unverified. "
+                    f"Retry, or run `make hyperframes-warm` to prime the npx cache."
+                ),
+                "indeterminate": True,
+            })
         except (OSError, subprocess.SubprocessError) as exc:
-            cls._cli_probe_cache = {"error": f"doctor failed: {type(exc).__name__}"}
-            return cls._cli_probe_cache
+            return cls._store_cli({
+                "error": f"could not run `hyperframes doctor` ({type(exc).__name__}); availability unverified",
+                "indeterminate": True,
+            })
 
         if proc.returncode != 0:
             output = "\n".join(filter(None, [proc.stderr, proc.stdout])).strip()
             tail = output.splitlines()[-1][:200] if output else f"exit {proc.returncode}"
-            cls._cli_probe_cache = {"error": f"doctor failed: {tail}"}
-        else:
-            cls._cli_probe_cache = {"status": "ok"}
-        return cls._cli_probe_cache
+            return cls._store_cli({"error": f"doctor failed: {tail}"})
+        return cls._store_cli({"status": "ok"})
 
     def _runtime_check(self) -> dict[str, Any]:
         """Return availability state for the HyperFrames runtime.

@@ -55,7 +55,7 @@ When the user asks to make, create, produce, or generate any video content — a
 1. **Identify the pipeline.** Match the request to one of the pipelines in `pipeline_defs/`. If unclear, ask the user.
 2. **Read the pipeline manifest.** `pipeline_defs/<pipeline>.yaml` — know the stages, tools, and quality gates.
 3. **Run preflight.** Discover available tools via the registry. Present the capability menu.
-4. **Execute stage by stage.** For EACH stage, read the stage director skill (`skills/pipelines/<pipeline>/<stage>-director.md`) BEFORE doing any work in that stage.
+4. **Execute stage by stage.** For EACH stage, read the stage director skill BEFORE doing any work in that stage. **Take the path from the stage's `skill:` field in the manifest**, resolved under `skills/` — do not derive it from the pipeline name. The directory does not always match: `animated-explainer` uses `skills/pipelines/explainer/`, so a derived path 404s on the flagship pipeline.
 5. **Read Layer 3 skills before calling tools.** Before using any tool with an `agent_skills` field, read the referenced skill in `.agents/skills/`. These contain provider-specific prompting guidance, parameter optimization, and quality techniques that dramatically improve output.
 
 **Do NOT:**
@@ -188,11 +188,18 @@ The agent:
 
 1. Reads the pipeline manifest (`pipeline_defs/*.yaml`) to know the process
 2. Calls `checkpoint.get_next_stage()` to find where to resume
-3. Reads the stage's director skill (`skills/pipelines/<pipeline>/<stage>-director.md`) to know HOW
+3. Reads the stage's director skill — path from the manifest's `skill:` field, under `skills/` — to know HOW
 4. Uses tools (`tools/`) for concrete capabilities
 5. Self-reviews using the reviewer meta skill (`skills/meta/reviewer.md`)
 6. Checkpoints via the checkpoint protocol (`skills/meta/checkpoint-protocol.md`)
 7. Presents to human for approval when `human_approval_default: true`
+
+**Run durability.** `.claude/settings.json` registers hooks (via `scripts/om_hook.py`) that
+survive the agent: `SessionStart` reports any unfinished run so you resume rather than
+restart, `PreToolUse:Read` downscales oversized review images before they enter context, and
+`StopFailure`/`PreCompact` leave a record in `.openmontage/session_log.jsonl` when a session
+dies. Read `skills/meta/run-durability.md` — a previous run was lost to 45.65 MB of
+full-resolution contact-sheet reads with no error record at all.
 
 Infrastructure files:
 
@@ -243,20 +250,9 @@ If the folder has tracks, the proposal and asset stages should present them as o
 
 ## Available Pipelines
 
-| Pipeline | Best For | Stability |
-|----------|----------|-----------|
-| `animated-explainer` | Topic to fully generated explainer | production |
-| `talking-head` | Footage-led speaker videos | beta |
-| `screen-demo` | Screen recordings and walkthroughs | production |
-| `clip-factory` | Many clips from one long source | beta |
-| `podcast-repurpose` | Podcast highlights and derivatives | beta |
-| `cinematic` | Trailer, teaser, and mood-led edits | production |
-| `animation` | Motion-graphics and animation-first videos | production |
-| `character-animation` | Local rigged cartoon characters and reusable character acting | beta |
-| `hybrid` | Source footage plus support visuals | production |
-| `avatar-spokesperson` | Presenter-led avatar or lip-sync videos | production |
-| `localization-dub` | Subtitle, dub, and translated variants | beta |
-| `framework-smoke` | Test: minimal 2-stage smoke test | test |
+**See [`docs/PIPELINES.md`](docs/PIPELINES.md) for the authoritative list** — all 13 pipelines, which to pick, their stages and their approval gates. It is generated from `pipeline_defs/`; this file deliberately keeps no second copy, because four documents used to hold tables that disagreed with each other and with the manifests.
+
+Quick shape: **research-led** (`animated-explainer`, `animation`, `cinematic`, `character-animation`) start from a topic; **brief-led** (`screen-demo`, `hybrid`, `avatar-spokesperson`, `talking-head`, `clip-factory`, `podcast-repurpose`, `localization-dub`) start from material you already have; `documentary-montage` retrieves real archive footage and is the only pipeline that gates `edit`. `framework-smoke` is a test harness.
 
 > **Beta pipelines** have not been fully audited. They work, but expect rough edges. Mention this when the user selects one.
 
@@ -383,7 +379,7 @@ print('HyperFrames note:', info.get('hyperframes_note'))
 | Engine | Used For | Requires |
 |--------|----------|----------|
 | **FFmpeg** | Video-only cuts, concat, trim, subtitle burn | `ffmpeg` binary (always available) |
-| **Remotion** | React-based composition: still images → animated video, text cards, stat cards, charts, callouts, comparisons, transitions with spring physics, word-level caption burn, TalkingHead avatar | Node.js (`npx`) + `remotion-composer/` + `node_modules` |
+| **Remotion** | React-based composition: still images → animated video, text cards, stat cards, charts, callouts, comparisons, spring-animated scene entrances, 23 named camera moves (`lib/cameraMoves.ts`), real scene transitions via `@remotion/transitions` (`lib/transitions.ts`), word-level caption burn, TalkingHead avatar | Node.js (`npx`) + `remotion-composer/` + `node_modules` |
 | **HyperFrames** | HTML/CSS/GSAP composition: kinetic typography, product promos, launch reels, website-to-video, registry-block-driven scenes, SVG character rigs | Node.js ≥ 22 + FFmpeg + `npx` (consumed via `npx hyperframes`) |
 
 `render_runtime` is **locked at proposal** (`proposal_packet.production_plan.render_runtime`) and **carried through edit_decisions unchanged**. `video_compose` routes based on this field; silent runtime swaps are forbidden. If the chosen runtime becomes unavailable at compose time, surface a structured blocker per "Escalate Blockers Explicitly" above. See `skills/core/hyperframes.md` for the Remotion-vs-HyperFrames decision matrix.
@@ -468,17 +464,18 @@ Key capability families to look for in the output:
 - **tts** — Text-to-speech providers. Route via `tts_selector`.
 - **video_generation** — Video generation providers (cloud, local GPU, stock). Route via `video_selector`.
 - **image_generation** — Image generation providers (cloud, local GPU, stock). Route via `image_selector`.
-- **music_generation** — Music and sound effect generation.
+- **music_generation** — Music generation.
+- **sound_effects** — Named transition/accent cues (whoosh, impact, riser, glitch). `sfx_library` resolves a playbook `sfx_style` name to a real file; `audio_mixer` places it with `role: "sfx"`. Read `skills/creative/sound-design.md` — this is what satisfies flat-motion-graphics' "Sound effect on every major transition".
 - **video_post** — Composition, stitching, trimming (FFmpeg-based, always local).
 - **audio_processing** — Mixing, enhancement (FFmpeg-based, always local).
-- **analysis** — Transcription, scene detection, frame sampling.
+- **analysis** — Transcription, scene detection, frame sampling, and `beat_analyzer` (tempo, beat grid, downbeats, drum events) for cutting to the beat. Needs `pip install librosa soundfile`; the registry reports it UNAVAILABLE until then.
 - **avatar** — Talking head and lip sync generation.
 - **character_animation** — Local character specs, SVG rigs, pose libraries, action timelines, previews, and QA.
 - **3d_world_generation** — Local semantic terrain, procedural biome scattering, explicit landmarks, diagnostic passes, and deterministic HyperFrames/Three.js camera fly-throughs. Route through `threejs_world` and read `skills/creative/3d-world-generation.md` plus `.agents/skills/threejs-world-generation/SKILL.md`.
 - **3d_asset_acquisition** — Rights-safe GLTF/GLB catalogs for production-tier Three.js worlds. Route through `threejs_asset_catalog`; never substitute blockout primitives for a requested detailed or reference-grade environment.
 - **3d_asset_generation** — Unique textured/PBR meshes from text or concept images. Route text-described hero assets through `atlas_3d`, image-conditioned assets and regional object extraction through `fal_3d`, and read `.agents/skills/3d-asset-generation/SKILL.md`. Announce provider/model/unit cost before every first paid call and sample before batching.
 - **3d_world_rendering** — Production assembly, terrain, lighting, materials, camera, and image-sequence rendering in Blender. Route through `blender_world`; use Three.js for interactive/blockout review, not as a substitute for Blender when reference-grade scene density is requested.
-- **enhancement** — Upscale, background removal, face enhance, color grading.
+- **enhancement** — Upscale, background removal, face enhance, color grading. `color_grade` takes a named `.cube` LUT via `lut:` resolved from `luts/` (see `luts/README.md`), plus `intensity` to dial a strong film look back.
 
 Each tool in the registry declares `best_for`, `install_instructions`, `runtime` (LOCAL, API, LOCAL_GPU, HYBRID), and `status`. Read these fields — do not assume tool strengths from memory.
 
@@ -573,7 +570,7 @@ Stage contract rules:
 
 ## Reviewer Protocol
 
-The reviewer is a meta skill (`skills/meta/reviewer.md`) — advisory, never directly blocks progression.
+The reviewer is a meta skill (`skills/meta/reviewer.md`) — advisory by default, with one binding exception (below).
 
 - Self-review after every stage execution, before checkpointing.
 - Load `review_focus` items from the pipeline manifest for the current stage.
@@ -581,6 +578,18 @@ The reviewer is a meta skill (`skills/meta/reviewer.md`) — advisory, never dir
 - Findings categorized: critical (must fix), suggestion (should fix), nitpick (nice-to-have).
 - Critical findings -> fix and re-review. Suggestions -> note and proceed.
 - Check playbook `quality_rules` as constraints, not suggestions.
+
+### Binding exception: slideshow risk `fail`
+
+A slideshow-risk verdict of **`fail`** (average >= 4.0 from `lib/slideshow_risk.py`) at the
+`scene_plan` stage **does block**. Do not write the `scene_plan` checkpoint as `completed`
+until the plan is revised below 4.0. This is the one place the reviewer has teeth, because
+it is the only automated signal that catches the single most common failure mode — a video
+that is technically valid and looks like a deck of slides.
+
+The two-round cap does **not** apply to this check: a `fail` must actually be fixed, not
+waived after two attempts. Every other finding, including a `revise` verdict (>= 3.0),
+stays advisory and is reported without blocking.
 
 ## Human Checkpoint Protocol
 
@@ -605,7 +614,7 @@ Primary files:
 - Style playbooks: `styles/*.yaml` (validated by `schemas/styles/playbook.schema.json`)
 - Tool contract: `tools/base_tool.py`
 - Tool registry: `tools/tool_registry.py`
-- Stage director skills: `skills/pipelines/<pipeline>/<stage>-director.md`
+- Stage director skills: resolve each stage's `skill:` value from the manifest under `skills/` (usually `skills/pipelines/<pipeline>/<stage>-director.md`, but `animated-explainer` maps to `pipelines/explainer/`)
 - Meta skills: `skills/meta/*.md`
 
 Checkpoint rules:
@@ -639,6 +648,8 @@ Tool rules:
 | `flat-motion-graphics` | Social media, TikTok, startups |
 | `minimalist-diagram` | Technical deep-dives, architecture |
 | `ink-sketch` (Ink Theater) | Hand-drawn ink-on-white doodle animation; a character that draws itself, walks, dances; contraption explainers |
+
+A playbook sets the *look*. `skills/meta/shot-grammar.md` sets the *camera* — read it at `scene_plan` and `edit` for any brief that promises cinematic, trailer, film, documentary, hero, or brand output. It covers the closed 23-move `camera_movement` vocabulary (all of which now render — see `remotion-composer/src/lib/cameraMoves.ts`) and `coverage` sets, which are how an edit cuts between angles of one moment instead of between unrelated pictures.
 
 For custom, atelier, brand, launch, or hero work, read `skills/meta/taste-direction.md` before choosing a playbook. Carry its `taste_profile` into the proposal so later stages can preserve the design read, visual variance, motion intensity, information density, reference strategy, and anti-patterns.
 
@@ -690,6 +701,7 @@ The `.agents/skills/` directory is large. When you're not coming in through a to
 | **Media editing** | `video-edit`, `video-download`, `video-understand`, `video-toolkit`, `visual-style` |
 
 **When in doubt, read the category's meta routing file first:**
+- Deciding how the camera behaves, or why an edit feels like slides? → `skills/meta/shot-grammar.md` covers the 23-move `camera_movement` vocabulary and coverage sets.
 - Picking an animation runtime? → `skills/meta/animation-runtime-selector.md` routes between Remotion primitives, GSAP plugins, framer-motion, Lottie, Manim, D3.
 - Picking a screen-recording mode (real capture vs synthetic terminal)? → `pipeline_defs/screen-demo.yaml` + `skills/pipelines/screen-demo/idea-director.md`.
 
@@ -701,7 +713,7 @@ The `.agents/skills/` directory is large. When you're not coming in through a to
 | What providers are available for a capability? | `registry.capability_catalog()` |
 | What tools exist for a vendor? | `registry.provider_catalog()` |
 | How does a tool actually work? | the tool's `usage_location` from the registry |
-| How should this pipeline stage behave? | `skills/pipelines/<pipeline>/...` |
+| How should this pipeline stage behave? | the stage's `skill:` field in `pipeline_defs/<pipeline>.yaml`, resolved under `skills/` |
 | What is the checkpoint/review policy? | `skills/meta/` |
 
 ## What Not To Do

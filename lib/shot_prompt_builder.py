@@ -49,6 +49,17 @@ _MOVEMENT_PHRASES = {
     "zoom_in": "slow zoom in",
     "zoom_out": "slow zoom out",
     "rack_focus": "rack focus shift between foreground and background",
+    "dolly_zoom_in": (
+        "dolly zoom pushing in while the lens widens, subject holds size as the "
+        "background stretches away (Vertigo effect)"
+    ),
+    "dolly_zoom_out": (
+        "reverse dolly zoom pulling back while the lens tightens, subject holds "
+        "size as the background rushes in"
+    ),
+    "crash_zoom_in": "aggressive crash zoom snapping in, then holding",
+    "crash_zoom_out": "aggressive crash zoom snapping out, then holding",
+    "dutch_angle": "canted dutch angle, horizon tilted off-axis",
 }
 
 _LIGHTING_PHRASES = {

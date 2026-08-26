@@ -104,3 +104,10 @@ venv/
 
 # Local Wan / diffusers GPU environment
 .venv-wan/
+
+# LUT drop folder (large, licence-bound; see luts/README.md)
+luts/*
+!luts/README.md
+
+# Hook session log + downscaled review images (scripts/om_hook.py)
+.openmontage/

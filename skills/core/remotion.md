@@ -155,11 +155,10 @@ remotion-composer/
 │   │   ├── Caption.tsx       # Subtitle/caption renderer
 │   │   ├── DiagramOverlay.tsx
 │   │   ├── ProgressBar.tsx
-│   │   └── TransitionWrapper.tsx
+│   │   └── (see src/lib/transitions.ts for the transition registry)
 │   └── styles/               # Tailwind + playbook-derived styles
 ├── public/                   # Static assets (fonts, LUTs)
 ├── package.json
-├── remotion.config.ts
 └── tsconfig.json
 ```
 
@@ -218,7 +217,9 @@ In Python, invoke via `subprocess` from `video_compose.py` when `backend="remoti
 Each scene in `scene_plan.json` becomes a child of `<TransitionSeries>`:
 
 ```tsx
-// Pseudocode — actual component in remotion-composer/src/compositions/Explainer.tsx
+// Shape of remotion-composer/src/Explainer.tsx -> SceneLayer.
+    // Note: each scene is padded by its trailing transition so the absolute
+    // timeline (and therefore narration/caption sync) is preserved.
 const Explainer: React.FC<ExplainerProps> = ({ scenes, theme, assets }) => {
   return (
     <TransitionSeries>
@@ -226,7 +227,7 @@ const Explainer: React.FC<ExplainerProps> = ({ scenes, theme, assets }) => {
         <React.Fragment key={scene.id}>
           {scene.transition_in && (
             <TransitionSeries.Transition
-              presentation={mapTransition(scene.transition_in)}
+              presentation={resolveTransition(scene.transition_in, { width, height })}
               timing={timing({ durationInFrames: 15 })}
             />
           )}

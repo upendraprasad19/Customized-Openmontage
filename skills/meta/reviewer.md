@@ -180,7 +180,11 @@ Run at **scene_plan** and **edit** stages. Use `lib/slideshow_risk.py` to comput
 
 ### At scene_plan stage:
 1. Compute `score_slideshow_risk(scenes, renderer_family=renderer_family)`
-2. If verdict is **"fail"** (average ≥ 4.0): **CRITICAL** — scene plan must be revised before proceeding
+2. If verdict is **"fail"** (average ≥ 4.0): **CRITICAL and BLOCKING** — revise the scene plan
+   and re-score. Do not write the `scene_plan` checkpoint as `completed` while the verdict is
+   `fail`. This is the reviewer's one binding gate (see AGENT_GUIDE.md → Reviewer Protocol →
+   "Binding exception"), and the two-round review cap does **not** apply to it — a `fail` gets
+   fixed, never waived.
 3. If verdict is **"revise"** (average ≥ 3.0): **SUGGESTION** — flag specific dimensions scoring ≥ 3.5
 4. If verdict is **"strong"** or **"acceptable"**: note in review summary, no finding needed
 

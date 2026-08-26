@@ -1,0 +1,12 @@
+# OpenMontage - Audio Analysis Dependencies
+# Install these in addition to requirements.txt to unlock beat-synced cutting.
+#
+# Powers tools/analysis/beat_analyzer.py: tempo, beat grid, downbeats,
+# kick/snare/hihat classification, risers and crash impacts. Until these are
+# installed the registry correctly reports beat_analyzer as UNAVAILABLE.
+#
+# librosa pulls numba and scipy, which is a few hundred MB - that is why this is
+# a separate file rather than a core dependency, matching how faster_whisper is
+# handled for the transcriber.
+librosa>=0.10
+soundfile>=0.12

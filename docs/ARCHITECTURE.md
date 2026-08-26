@@ -203,24 +203,9 @@ stages:
 
 ### Available Pipelines
 
-| Pipeline | Category | Description |
-|----------|----------|-------------|
-| `animated-explainer` | generated | AI-produced explainer with research, narration, visuals, music |
-| `animation` | animation | Motion graphics, kinetic typography |
-| `avatar-spokesperson` | talking_head | Avatar-driven presenter videos |
-| `character-animation` | animation | Local rigged cartoon characters with SVG rigs, pose libraries, GSAP timelines, and HyperFrames rendering |
-| `cinematic` | cinematic | Trailer, teaser, mood-driven edits |
-| `clip-factory` | custom | Batch short-form clips from long source |
-| `hybrid` | hybrid | Source footage + AI-generated support visuals |
-| `localization-dub` | custom | Subtitle, dub, and translate existing video |
-| `podcast-repurpose` | hybrid | Podcast highlights to video |
-| `screen-demo` | screen_recording | Software screen recordings and walkthroughs |
-| `talking-head` | talking_head | Footage-led speaker videos |
-| `framework-smoke` | custom | Minimal smoke test for framework validation |
+**See [`PIPELINES.md`](PIPELINES.md) for the authoritative list** — all 13 pipelines, which to pick, their stages and their approval gates. It is generated from `pipeline_defs/`; this file deliberately keeps no second copy, because four documents used to hold tables that disagreed with each other and with the manifests.
 
-### Standard Stage Progression
-
-Most production pipelines follow a canonical 8-stage flow:
+The research-led pipelines follow an 8-stage flow (brief-led ones start at `idea` and run 7; `documentary-montage` runs 5 with no `script`):
 
 ```
 research → proposal → script → scene_plan → assets → edit → compose → publish

@@ -252,17 +252,24 @@ class VideoCompose(BaseTool):
 
         return bool(_shutil.which("ffmpeg"))
 
-    def _hyperframes_available(self) -> bool:
-        """Check if HyperFrames rendering is available.
+    def _hyperframes_runtime_state(self) -> dict[str, Any]:
+        """Full runtime-check result, so callers can report the real cause.
 
         Delegates to the dedicated tool so the availability check stays in
-        one place (node 22 floor, ffmpeg + npx on PATH).
+        one place (node 22 floor, ffmpeg + npx on PATH, npm resolve, CLI probe).
         """
         try:
             from tools.video.hyperframes_compose import HyperFramesCompose
-            return bool(HyperFramesCompose()._runtime_check()["runtime_available"])
-        except Exception:
-            return False
+            return HyperFramesCompose()._runtime_check()
+        except Exception as exc:
+            return {
+                "runtime_available": False,
+                "reasons": [f"could not probe the HyperFrames runtime: {exc}"],
+            }
+
+    def _hyperframes_available(self) -> bool:
+        """Boolean convenience wrapper over `_hyperframes_runtime_state`."""
+        return bool(self._hyperframes_runtime_state().get("runtime_available"))
 
     def get_info(self) -> dict[str, Any]:
         """Extend base get_info to surface all available render runtimes.
@@ -1765,17 +1772,34 @@ class VideoCompose(BaseTool):
         blocker — do NOT silently route to Remotion or FFmpeg. The agent must
         surface the blocker and get user approval before any runtime swap.
         """
+        # Gate on _hyperframes_available() so it stays the single availability
+        # authority (and the seam governance tests patch); only reach for the
+        # full state to explain *why* once we know we are blocking.
         if not self._hyperframes_available():
+            runtime_state = self._hyperframes_runtime_state()
+            # State the actual reason. This used to assert that Node >= 22,
+            # FFmpeg and npx were missing, which sent people chasing
+            # dependencies that were already installed when the real cause was
+            # a slow npm probe.
+            reasons = runtime_state.get("reasons") or ["reason unavailable"]
+            # Plain ASCII dashes: preflight output is pasted into cp1252 consoles,
+            # which is why tool_registry scrubs unicode dashes too.
+            detail = "; ".join(str(r).rstrip(". ") for r in reasons)
+            unverified = any("unverified" in str(r) for r in reasons)
+            remedy = (
+                "This is an UNVERIFIED result, not a confirmed absence - retry, "
+                "or run `make hyperframes-warm` to prime the npx cache."
+                if unverified
+                else "Run `make hyperframes-doctor` for the full runtime report."
+            )
             return ToolResult(
                 success=False,
                 error=(
-                    "render_runtime='hyperframes' was locked at proposal, but "
-                    "the HyperFrames runtime is not available on this machine. "
-                    "Per governance this is a BLOCKER — surface it to the user "
-                    "per AGENT_GUIDE.md > 'Escalate Blockers Explicitly' and wait "
-                    "for approval before switching runtime. Requirements: "
-                    "Node.js >= 22, FFmpeg, and npx on PATH. See "
-                    "tools/video/hyperframes_compose.py for the specific missing piece."
+                    f"render_runtime='hyperframes' was locked at proposal, but the "
+                    f"HyperFrames runtime did not come up. Cause: {detail}. {remedy} "
+                    f"Per governance this is a BLOCKER - surface it to the user per "
+                    f"AGENT_GUIDE.md > 'Escalate Blockers Explicitly' and wait for "
+                    f"approval before switching runtime."
                 ),
             )
 

@@ -28,6 +28,23 @@ import type { CameraMotion } from "./components/AnimeScene";
 import { TerminalScene } from "./components/TerminalScene";
 import type { TerminalStep } from "./components/TerminalScene";
 import { ScreenshotScene } from "./components/ScreenshotScene";
+import { TransitionSeries, linearTiming } from "@remotion/transitions";
+import {
+  cameraFilter,
+  cameraTransform,
+  computeCameraState,
+  normalizeCameraMove,
+} from "./lib/cameraMoves";
+import { isHardCut, resolveTransition } from "./lib/transitions";
+import { motionBlurFor } from "./lib/cameraMoves";
+import { CameraMotionBlur } from "@remotion/motion-blur";
+import {
+  isActiveRamp,
+  remapFrame,
+  remapProgress,
+  speedAt,
+  type SpeedRamp,
+} from "./lib/speedRamp";
 import type { ScreenshotStep } from "./components/ScreenshotScene";
 import { ProviderChip } from "./components/ProviderChip";
 import { resolveAsset } from "./lib/resolveAsset";
@@ -251,6 +268,20 @@ interface Cut {
     scale?: number;
     position?: string | { x: number; y: number };
   };
+  /** Velocity curve — see lib/speedRamp.ts. Distinct from the constant `speed`. */
+  speed_ramp?: SpeedRamp;
+  /**
+   * Cinematography carried through from the scene plan. `camera_movement` takes
+   * precedence over the legacy `animation` / `transform.animation` hints.
+   */
+  shot_language?: {
+    shot_size?: string;
+    camera_movement?: string;
+    lens_mm?: number;
+    lighting_key?: string;
+    depth_of_field?: string;
+    color_temperature?: string;
+  };
   // Anime scene props (type: "anime_scene")
   images?: string[];
   particles?: ParticleType;
@@ -341,73 +372,94 @@ const Vignette: React.FC = () => (
   />
 );
 
+/**
+ * Stable numeric seed from a cut id. Two handheld shots in the same video should
+ * not shake in lockstep, but the same cut must shake identically on every render.
+ */
+const cutSeed = (id: string): number => {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) % 100000;
+  return h + 1;
+};
+
 // ---------------------------------------------------------------------------
-// Enhanced Image Scene — spring physics, parallax, variety
+// Enhanced Image Scene — named camera moves (see lib/cameraMoves.ts)
 // ---------------------------------------------------------------------------
 
-const ImageScene: React.FC<{ src: string; animation?: string }> = ({
-  src,
-  animation,
-}) => {
+const ImageScene: React.FC<{
+  src: string;
+  animation?: string;
+  /** Per-shot seed so two handheld shots do not shake in lockstep. */
+  seed?: number;
+  /**
+   * True when a TransitionSeries owns this scene's boundaries. The per-clip
+   * opacity ramp below predates real transitions and was standing in for them;
+   * leaving it on would dip the scene toward the background *underneath* a real
+   * transition, which reads as a flash to black just before every cut.
+   */
+  seriesManaged?: boolean;
+  /** A still cannot slow down, but the camera crossing it can. */
+  speedRamp?: SpeedRamp;
+}> = ({ src, animation, seed = 1, seriesManaged = false, speedRamp }) => {
   const frame = useCurrentFrame();
   const { fps, durationInFrames } = useVideoConfig();
 
   // Smooth spring fade-in
-  const fadeIn = spring({ frame, fps, config: { damping: 18, stiffness: 80 } });
+  const springIn = spring({ frame, fps, config: { damping: 18, stiffness: 80 } });
+  const fadeIn = seriesManaged ? 1 : springIn;
 
   // Fade-out for crossfade effect
   const fadeOutStart = durationInFrames - 8;
-  const fadeOut = interpolate(frame, [fadeOutStart, durationInFrames], [1, 0.3], {
+  const fadeOut = seriesManaged
+    ? 1
+    : interpolate(frame, [fadeOutStart, durationInFrames], [1, 0.3], {
+        extrapolateLeft: "clamp",
+        extrapolateRight: "clamp",
+      });
+
+  const linearProgress = interpolate(frame, [0, durationInFrames], [0, 1], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
+  const progress = remapProgress(speedRamp, linearProgress);
 
-  let scale = 1;
-  let translateX = 0;
-  let translateY = 0;
-  const anim = animation || "zoom-in";
-
-  // Progress with easing — smoother than linear
-  const progress = interpolate(frame, [0, durationInFrames], [0, 1], {
-    extrapolateLeft: "clamp",
-    extrapolateRight: "clamp",
+  // Named camera move — see lib/cameraMoves.ts. Legacy kebab-case names
+  // ("ken-burns", "pan-left", "parallax") still resolve via the alias table.
+  const camera = computeCameraState({
+    move: normalizeCameraMove(animation),
+    progress,
+    frame,
+    fps,
+    seed,
   });
-
-  if (anim === "zoom-in") {
-    scale = 1 + progress * 0.18;
-  } else if (anim === "zoom-out") {
-    scale = 1.18 - progress * 0.18;
-  } else if (anim === "pan-left") {
-    translateX = interpolate(progress, [0, 1], [40, -40]);
-    scale = 1.15;
-  } else if (anim === "pan-right") {
-    translateX = interpolate(progress, [0, 1], [-40, 40]);
-    scale = 1.15;
-  } else if (anim === "ken-burns" || anim === "ken-burns-slow-zoom") {
-    // Cinematic Ken Burns: gentle zoom + diagonal drift
-    scale = 1 + progress * 0.22;
-    translateX = interpolate(progress, [0, 1], [0, -25]);
-    translateY = interpolate(progress, [0, 1], [0, -15]);
-  } else if (anim === "parallax") {
-    // Subtle parallax — foreground moves faster
-    translateY = interpolate(progress, [0, 1], [15, -15]);
-    scale = 1.1;
-  }
-  // "static" or "none" → just display
+  const filter = cameraFilter(camera);
 
   return (
     <AbsoluteFill style={{ overflow: "hidden", background: "#0F172A" }}>
-      <Img
-        src={resolveAsset(src)}
+      {/*
+        Two layers so the dolly-zoom pair can hold the subject's size while the
+        field of view changes. For every other move counterScale is 1 and the
+        inner layer is a no-op.
+      */}
+      <AbsoluteFill
         style={{
-          width: "100%",
-          height: "100%",
-          objectFit: "cover",
+          transform: cameraTransform(camera),
+          filter: filter || undefined,
           opacity: fadeIn * fadeOut,
-          transform: `scale(${scale}) translate(${translateX}px, ${translateY}px)`,
-          willChange: "transform, opacity",
+          willChange: "transform, opacity, filter",
         }}
-      />
+      >
+        <Img
+          src={resolveAsset(src)}
+          style={{
+            width: "100%",
+            height: "100%",
+            objectFit: "cover",
+            transform: `scale(${camera.counterScale.toFixed(4)})`,
+          }}
+        />
+      </AbsoluteFill>
+      {/* Vignette sits outside the camera layer so it never blurs or drifts. */}
       <Vignette />
     </AbsoluteFill>
   );
@@ -425,6 +477,10 @@ const VideoScene: React.FC<{
   transitionDuration?: number;
   sceneDurationSeconds: number;
   backgroundColor?: string;
+  /** See ImageScene.seriesManaged. */
+  seriesManaged?: boolean;
+  /** Velocity curve — reseeks the source per frame. See lib/speedRamp.ts. */
+  speedRamp?: SpeedRamp;
 }> = ({
   src,
   startFrom = 0,
@@ -433,13 +489,18 @@ const VideoScene: React.FC<{
   transitionDuration,
   sceneDurationSeconds,
   backgroundColor = "#0F172A",
+  seriesManaged = false,
+  speedRamp,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const durationInFrames = Math.max(1, Math.round(sceneDurationSeconds * fps));
+  const ramped = isActiveRamp(speedRamp);
 
-  const hardIn = ["cut", "none"].includes((transitionIn || "").toLowerCase());
-  const hardOut = ["cut", "none"].includes((transitionOut || "").toLowerCase());
+  const hardIn =
+    seriesManaged || ["cut", "none"].includes((transitionIn || "").toLowerCase());
+  const hardOut =
+    seriesManaged || ["cut", "none"].includes((transitionOut || "").toLowerCase());
   const transitionFrames = Math.max(
     1,
     Math.round((transitionDuration ?? 8 / fps) * fps),
@@ -460,17 +521,33 @@ const VideoScene: React.FC<{
 
   return (
     <AbsoluteFill style={{ background: backgroundColor }}>
-      <OffthreadVideo
-        src={resolveAsset(src)}
-        startFrom={Math.round(startFrom * fps)}
-        style={{
-          width: "100%",
-          height: "100%",
-          objectFit: "cover",
-          opacity: fadeIn * fadeOut,
-        }}
-        muted
-      />
+      {/*
+        Speed ramping needs the <Sequence from={frame}> wrapper, not just a seek.
+        Without it OffthreadVideo advances by frame * playbackRate on top of the
+        accumulated startFrom, double-counting the ramp — measured at 4.39s of
+        source consumed over a 2.7s shot that should have consumed less than 2.7.
+        Repositioning the sequence to the current frame pins the video to its own
+        frame 0, so startFrom alone decides which source frame is shown.
+        https://www.remotion.dev/docs/miscellaneous/snippets/accelerated-video
+      */}
+      <Sequence from={ramped ? frame : 0} layout="none">
+        <OffthreadVideo
+          src={resolveAsset(src)}
+          startFrom={
+            ramped
+              ? Math.round(startFrom * fps + remapFrame(speedRamp, frame, durationInFrames))
+              : Math.round(startFrom * fps)
+          }
+          playbackRate={ramped ? speedAt(speedRamp, frame / durationInFrames) : undefined}
+          style={{
+            width: "100%",
+            height: "100%",
+            objectFit: "cover",
+            opacity: fadeIn * fadeOut,
+          }}
+          muted
+        />
+      </Sequence>
       <Vignette />
     </AbsoluteFill>
   );
@@ -532,7 +609,7 @@ const BackgroundVideoLayer: React.FC<{
 
   return (
     <AbsoluteFill style={{ overflow: "hidden" }}>
-      {/* Background video */}
+      {/* Background video — decorative bed, never speed-ramped */}
       <OffthreadVideo
         src={resolveAsset(src)}
         startFrom={Math.round(startFrom * fps)}
@@ -555,7 +632,11 @@ const BackgroundVideoLayer: React.FC<{
   );
 };
 
-const SceneRenderer: React.FC<{ cut: Cut; theme: ThemeConfig }> = ({ cut, theme }) => {
+const SceneRenderer: React.FC<{
+  cut: Cut;
+  theme: ThemeConfig;
+  seriesManaged?: boolean;
+}> = ({ cut, theme, seriesManaged = false }) => {
   // Wrap component with background video or image if specified
   const maybeWrapWithBg = (element: React.ReactElement) => {
     if (cut.backgroundVideo) {
@@ -745,10 +826,36 @@ const SceneRenderer: React.FC<{ cut: Cut; theme: ThemeConfig }> = ({ cut, theme 
   }
 
   // --- Media types (image / video fallback) ---
-  const animation = cut.animation || cut.transform?.animation;
+  // shot_language is the cinematography contract from the scene plan; the older
+  // `animation` / `transform.animation` fields stay as fallbacks for existing props.
+  const animation =
+    cut.shot_language?.camera_movement || cut.animation || cut.transform?.animation;
+  // Stable per-cut seed so handheld/steadicam differ between shots but never between renders.
+  const cameraSeed = cutSeed(cut.id);
+
+  /**
+   * Fast moves get real motion blur. The wrapper has to sit *outside* the
+   * component that calls useCurrentFrame() — <CameraMotionBlur> works by
+   * overriding the current-time context for each sub-frame sample, so a
+   * component reading the frame above it would sample the same instant every
+   * time and blur nothing.
+   */
+  const withMotionBlur = (element: React.ReactElement) => {
+    const spec = motionBlurFor(normalizeCameraMove(animation));
+    if (!spec) return element;
+    return (
+      <CameraMotionBlur shutterAngle={spec.shutterAngle} samples={spec.samples}>
+        {element}
+      </CameraMotionBlur>
+    );
+  };
 
   if (cut.source && isImage(cut.source)) {
-    return maybeWrapWithBg(<ImageScene src={cut.source} animation={animation} />);
+    return maybeWrapWithBg(
+      withMotionBlur(
+        <ImageScene src={cut.source} animation={animation} seed={cameraSeed} seriesManaged={seriesManaged} speedRamp={cut.speed_ramp} />,
+      ),
+    );
   }
 
   if (cut.source && isVideo(cut.source)) {
@@ -761,13 +868,19 @@ const SceneRenderer: React.FC<{ cut: Cut; theme: ThemeConfig }> = ({ cut, theme 
         transitionDuration={cut.transition_duration}
         sceneDurationSeconds={cut.out_seconds - cut.in_seconds}
         backgroundColor={cut.backgroundColor}
+        seriesManaged={seriesManaged}
+        speedRamp={cut.speed_ramp}
       />,
     );
   }
 
   // Final fallback — try as image if source exists, otherwise show text_card
   if (cut.source) {
-    return maybeWrapWithBg(<ImageScene src={cut.source} animation={animation} />);
+    return maybeWrapWithBg(
+      withMotionBlur(
+        <ImageScene src={cut.source} animation={animation} seed={cameraSeed} seriesManaged={seriesManaged} speedRamp={cut.speed_ramp} />,
+      ),
+    );
   }
 
   // No source, no type — render as text card with cut id as fallback
@@ -831,6 +944,106 @@ const OverlayRenderer: React.FC<{ overlay: Overlay; theme: ThemeConfig }> = ({
 };
 
 // ---------------------------------------------------------------------------
+// Scene layer — real transitions, without moving the timeline
+// ---------------------------------------------------------------------------
+
+/** Fallback transition length when neither the cut nor the theme specifies one. */
+const DEFAULT_TRANSITION_SECONDS = 0.4;
+
+/**
+ * Which transition sits on the boundary between two cuts. The incoming cut's
+ * `transition_in` wins; the outgoing cut's `transition_out` is the fallback.
+ */
+const boundaryTransition = (outgoing: Cut, incoming: Cut): string | undefined =>
+  incoming.transition_in ?? outgoing.transition_out;
+
+/**
+ * Renders the scene track.
+ *
+ * `<TransitionSeries>` is the only way to get a real cross-scene transition —
+ * two scenes have to be on screen together for one to wipe over the other, and
+ * plain absolutely-positioned <Sequence>s never overlap. But a TransitionSeries
+ * *consumes* time: a transition of d frames shortens the total by d, which would
+ * slide every later scene earlier and desync the narration and captions that sit
+ * on their own absolute layers.
+ *
+ * The fix is to pad each scene by the length of the transition that follows it.
+ * With D_i = original_i + d_i, scene k starts at sum(D_j - d_j) for j < k, which
+ * is exactly its original start, and the total length is unchanged.
+ *
+ * Two cases fall back to the old non-overlapping path, because a TransitionSeries
+ * cannot represent them: cuts that are not contiguous (gaps in the timeline), and
+ * tracks where every boundary is a hard cut, where it would add nothing.
+ */
+const SceneLayer: React.FC<{ cuts: Cut[]; theme: ThemeConfig }> = ({ cuts, theme }) => {
+  const { fps, width, height } = useVideoConfig();
+
+  const frames = (seconds: number) => Math.round(seconds * fps);
+  const sceneFrames = (cut: Cut) => frames(cut.out_seconds - cut.in_seconds);
+
+  const contiguous = cuts.every(
+    (cut, i) => i === 0 || Math.abs(cut.in_seconds - cuts[i - 1].out_seconds) < 1 / fps,
+  );
+
+  // Transition (and its length) for each boundary i -> i+1; null means hard cut.
+  const boundaries = cuts.slice(0, -1).map((cut, i) => {
+    const next = cuts[i + 1];
+    const name = boundaryTransition(cut, next);
+    if (isHardCut(name)) return null;
+    const seconds =
+      next.transition_duration ?? cut.transition_duration ?? DEFAULT_TRANSITION_SECONDS;
+    // A transition may not outrun either neighbour, or Remotion rejects the series.
+    const maxFrames = Math.floor(Math.min(sceneFrames(cut), sceneFrames(next)) / 2);
+    const durationInFrames = Math.max(1, Math.min(frames(seconds), maxFrames));
+    const presentation = resolveTransition(name, { width, height });
+    return presentation ? { presentation, durationInFrames } : null;
+  });
+
+  const useSeries = contiguous && cuts.length > 1 && boundaries.some(Boolean);
+
+  if (!useSeries) {
+    return (
+      <>
+        {cuts.map((cut) => (
+          <Sequence
+            key={cut.id}
+            from={frames(cut.in_seconds)}
+            durationInFrames={sceneFrames(cut)}
+          >
+            <SceneRenderer cut={cut} theme={theme} />
+          </Sequence>
+        ))}
+      </>
+    );
+  }
+
+  return (
+    <TransitionSeries from={frames(cuts[0].in_seconds)}>
+      {cuts.flatMap((cut, i) => {
+        const after = boundaries[i];
+        // Pad by the trailing transition so the next scene still starts on time.
+        const durationInFrames = sceneFrames(cut) + (after?.durationInFrames ?? 0);
+        const nodes = [
+          <TransitionSeries.Sequence key={cut.id} durationInFrames={durationInFrames}>
+            <SceneRenderer cut={cut} theme={theme} seriesManaged />
+          </TransitionSeries.Sequence>,
+        ];
+        if (after) {
+          nodes.push(
+            <TransitionSeries.Transition
+              key={`${cut.id}-t`}
+              presentation={after.presentation}
+              timing={linearTiming({ durationInFrames: after.durationInFrames })}
+            />,
+          );
+        }
+        return nodes;
+      })}
+    </TransitionSeries>
+  );
+};
+
+// ---------------------------------------------------------------------------
 // Main composition
 // ---------------------------------------------------------------------------
 
@@ -847,16 +1060,7 @@ export const Explainer: React.FC<ExplainerProps> = (props) => {
       <AnimatedBackground theme={theme} />
 
       {/* Layer 1: Visual scenes */}
-      {cuts.map((cut) => {
-        const from = Math.round(cut.in_seconds * fps);
-        const duration = Math.round((cut.out_seconds - cut.in_seconds) * fps);
-
-        return (
-          <Sequence key={cut.id} from={from} durationInFrames={duration}>
-            <SceneRenderer cut={cut} theme={theme} />
-          </Sequence>
-        );
-      })}
+      <SceneLayer cuts={cuts} theme={theme} />
 
       {/* Layer 2: Overlays (section titles, stat reveals, hero titles) */}
       {overlays?.map((overlay, i) => {

@@ -214,6 +214,33 @@ def test_install_instructions_reference_correct_npm_package_name():
     )
 
 
+def _skip_unless_local_runtime_floor_met(rc: dict[str, Any]) -> None:
+    """Skip when the machine cannot reach the npm/CLI probes at all.
+
+    `_runtime_check()` gates both probes behind `if not reasons:`, so on a
+    machine below the local floor it returns straight after the binary checks
+    and `npm_resolve_error` / `cli_probe_status` stay None. Tests that patch
+    `_resolve_npm_package` or `_probe_cli` are then asserting on code that never
+    ran — untestable here rather than broken.
+
+    The floor is node >= _NODE_FLOOR_MAJOR plus ffmpeg and npx. Checking only
+    `node_major is None` misses the common case of node being present but too
+    old, which is what made these tests fail on a node 20 machine.
+    """
+    floor = HyperFramesCompose._NODE_FLOOR_MAJOR
+    if (
+        rc["node_major"] is None
+        or rc["node_major"] < floor
+        or not rc["ffmpeg_available"]
+        or not rc["npx_available"]
+    ):
+        pytest.skip(
+            f"HyperFrames local runtime floor not met on this machine "
+            f"(node={rc['node_major']}, floor={floor}, "
+            f"ffmpeg={rc['ffmpeg_available']}, npx={rc['npx_available']})"
+        )
+
+
 def test_runtime_check_fails_when_npm_package_unresolvable(monkeypatch):
     """Regression: `_runtime_check()` previously returned runtime_available=True
     based only on local binaries (node/ffmpeg/npx). That meant the tool lied
@@ -229,6 +256,7 @@ def test_runtime_check_fails_when_npm_package_unresolvable(monkeypatch):
         classmethod(lambda cls: {"error": "npm package `hyperframes` not found (404)"}),
     )
     rc = HyperFramesCompose()._runtime_check()
+    _skip_unless_local_runtime_floor_met(rc)
     assert rc["runtime_available"] is False, (
         "Runtime must report NOT available when the npm package can't be "
         "resolved — even if node/ffmpeg/npx are all on PATH."
@@ -256,9 +284,7 @@ def test_runtime_check_succeeds_when_npm_resolves(monkeypatch):
         classmethod(lambda cls: {"status": "ok"}),
     )
     rc = HyperFramesCompose()._runtime_check()
-    # Local binaries must still pass for this to go green.
-    if rc["node_major"] is None or not rc["ffmpeg_available"] or not rc["npx_available"]:
-        pytest.skip("Local runtime floor not met on this machine")
+    _skip_unless_local_runtime_floor_met(rc)
     assert rc["runtime_available"] is True
     assert rc["npm_package_version"] == "0.4.5"
     assert rc["reasons"] == []
@@ -282,8 +308,7 @@ def test_runtime_check_fails_when_published_cli_crashes(monkeypatch):
 
     rc = HyperFramesCompose()._runtime_check()
 
-    if rc["node_major"] is None or not rc["ffmpeg_available"] or not rc["npx_available"]:
-        pytest.skip("Local runtime floor not met on this machine")
+    _skip_unless_local_runtime_floor_met(rc)
     assert rc["runtime_available"] is False
     assert rc["cli_probe_error"] is not None
     assert any("not executable" in reason for reason in rc["reasons"])

@@ -75,6 +75,32 @@ TARGET LUFS:    -14 LUFS (YouTube/TikTok/IG) | -16 LUFS (podcasts)
 - Fine-tune in **1-frame increments** for sync
 - When stacking whooshes, keep them in different frequency bands
 
+### Where the cues actually live
+
+19 curated cues ship at `.agents/skills/hyperframes-media/assets/sfx/`. Reach them through
+the `sfx_library` tool (`capability: sound_effects`) rather than by hardcoding paths:
+
+| Category above | Cue names |
+|---|---|
+| Whoosh / Swish | `whoosh` (0.57s), `whoosh-short`, `whoosh-cinematic` (5.54s) |
+| Pop / Pluck | `pop`, `sparkle`, `ping` |
+| Click / Tap | `click`, `click-soft`, `key-press`, `typing` |
+| Riser / Swell | `riser` (10.03s) |
+| Impact / Hit | `impact-bass-1` (2.12s), `impact-bass-2`, `glitch-1/2/3` |
+| Affect | `chime`, `notification`, `error` |
+
+`operation: "list"` returns descriptions and exact durations; `operation: "resolve"` maps
+names to paths. Playbook words resolve through aliases — `transition` → `whoosh`,
+`impact` → `impact-bass-1`, `build` → `riser`. An unknown name **fails loudly** with the
+available list instead of silently dropping the cue.
+
+Extend the set by dropping files into `sfx_library/` (or `SFX_LIBRARY_DIR`), mirroring
+`music_library/`. A user file wins over a bundled cue of the same name. Good CC0 sources:
+Freesound, Mixkit, VideoEditingSFX.
+
+**`riser` crests at its end.** To land its peak on a reveal at time `t`, start it at
+`t - 10.03`, not at `t`.
+
 ## Platform Loudness Targets (2025)
 
 | Platform | Integrated LUFS | True Peak | Notes |
@@ -139,3 +165,43 @@ When the **audio_mixer** tool is used in the compose stage:
 6. Keep true peak below -1.5 dBTP
 7. For AI TTS narration, apply the processing chain above before mixing
 8. Test the final mix on phone speakers — most viewers watch on mobile
+
+### The concrete chain
+
+`edit_decisions.audio.sfx[]` (`asset_id`, `start_seconds`, `volume`) → `sfx_library` resolves
+each `asset_id` to a file → `audio_mixer` places it with `role: "sfx"`. `video_compose` is
+not involved; it muxes one finished track and the mixer is what produces it.
+
+```python
+from tools.audio.sfx_library import SFXLibrary
+from tools.audio.audio_mixer import AudioMixer
+
+sfx = [{"asset_id": "transition", "start_seconds": 1.5, "volume": 0.7},
+       {"asset_id": "impact",     "start_seconds": 3.0, "volume": 0.9}]
+
+cues = SFXLibrary().execute(
+    {"operation": "resolve", "cues": [s["asset_id"] for s in sfx]}
+).data["cues"]
+
+tracks = [{"path": narration_path, "role": "speech", "volume": 1.0},
+          {"path": music_path,     "role": "music",  "volume": 0.12}]
+for cue, spec in zip(cues, sfx):
+    tracks.append({"path": cue["path"], "role": "sfx",
+                   "volume": spec["volume"], "start_seconds": spec["start_seconds"]})
+
+AudioMixer().execute({"operation": "mix", "tracks": tracks,
+                      "output_path": "projects/<id>/assets/audio/final_mix.wav"})
+```
+
+This is what makes `styles/flat-motion-graphics.yaml`'s rule — *"Sound effect on every major
+transition"* — satisfiable. Before `sfx_library` existed there was no `sound_effects`
+capability at all, so every flat-motion-graphics render silently violated its own playbook.
+
+**Gotcha — a long cue extends the mix.** `audio_mixer` mixes to the length of the longest
+input *including its offset*. A 10s `riser` starting at 4.5s yields a 14.53s track even from
+a 6s bed (measured). Check the mix duration against the video before muxing and trim the tail
+or move the cue earlier.
+
+**Restraint.** Every *major* transition, not every cut. Inside a `coverage` set
+(see `skills/meta/shot-grammar.md`) the cuts are one continuous moment — one accent for the
+set, not one per angle.

@@ -355,27 +355,49 @@ Want more? See the full **[Prompt Gallery](PROMPT_GALLERY.md)** for tested promp
 
 ## Pipelines
 
-Each pipeline is a complete production workflow, from idea to finished video.
+Each pipeline is a complete production workflow, from idea to finished video. Pick by asking
+one question: **do you already have the footage?**
 
-| Pipeline | What It Produces | Best For |
-|----------|-----------------|----------|
-| **Animated Explainer** | AI-generated explainer with research, narration, visuals, music | Educational content, tutorials, topic breakdowns |
-| **Animation** | Motion graphics, kinetic typography, animated sequences | Social media, product demos, abstract concepts |
-| **Avatar Spokesperson** | Avatar-driven presenter videos | Corporate comms, training, announcements |
-| **Cinematic** | Trailer, teaser, and mood-driven edits | Brand films, teasers, promotional content |
-| **Clip Factory** | Batch of ranked short-form clips from one long source | Repurposing long content for social media |
-| **Documentary Montage** | Thematic montage cut from a CLIP-indexed corpus of free stock footage and open archives (Pexels, Archive.org, NASA, Wikimedia, Unsplash) | Video essays, mood pieces, retrieval-first B-roll edits, real-footage videos without paid generation APIs |
-| **Hybrid** | Source footage + AI-generated support visuals | Enhancing existing footage with graphics |
-| **Localization & Dub** | Subtitle, dub, and translate existing video | Multi-language distribution |
-| **Podcast Repurpose** | Podcast highlights to video | Podcast marketing, audiogram videos |
-| **Screen Demo** | Polished software screen recordings and walkthroughs | Product demos, tutorials, documentation |
-| **Talking Head** | Footage-led speaker videos | Presentations, vlogs, interviews |
+**No — it has to be created** (starts by researching the topic and proposing concepts with
+costs, before spending anything):
 
-Every pipeline follows the same structured flow:
+| Pipeline | What it produces |
+|---|---|
+| **Animated Explainer** | A topic explained end to end — research, narration, visuals, music |
+| **Animation** | Motion graphics, kinetic typography, diagram-led pieces, 3D worlds |
+| **Cinematic** | Trailers, teasers, brand films, mood-led edits |
+| **Character Animation** | A reusable rigged cartoon character that acts |
+
+**Yes — I have material** (starts from a brief about what you have):
+
+| Pipeline | What it produces |
+|---|---|
+| **Screen Demo** | Polished software walkthroughs — real capture or a synthesised terminal |
+| **Hybrid** | Your footage plus generated support graphics |
+| **Avatar Spokesperson** | A digital presenter fronting the piece |
+| **Talking Head** | Footage of a person speaking, cleaned and cut |
+| **Clip Factory** | One long source into many short social clips |
+| **Podcast Repurpose** | Podcast audio into audiograms and quote clips |
+| **Localization & Dub** | Subtitles, dubs and translated variants |
+
+**Neither — use real archive footage:**
+
+| Pipeline | What it produces |
+|---|---|
+| **Documentary Montage** | Thematic montage cut from a CLIP-indexed corpus of free stock and open archives (Pexels, Archive.org, NASA, Wikimedia, Unsplash) — no paid generation API needed |
+
+**→ [`docs/PIPELINES.md`](docs/PIPELINES.md) is the authoritative reference** — stages,
+approval gates, and how to pick. It is the single source of truth; this list is a summary.
+
+Most pipelines run:
 
 ```
 research -> proposal -> script -> scene_plan -> assets -> edit -> compose
 ```
+
+but not all of them. The brief-led pipelines above start at `idea` instead of
+`research -> proposal`, and `documentary-montage` has no `script` stage at all. The manifest
+in `pipeline_defs/` is always the authority for a given pipeline.
 
 Each stage has a dedicated **director skill** — a markdown instruction file that teaches the agent exactly how to execute that stage. The agent reads the skill, uses the tools, self-reviews, checkpoints state, and asks for human approval at creative decision points.
 

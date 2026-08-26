@@ -6,6 +6,7 @@ built-in profile presets and external .cube LUT files.
 
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -75,6 +76,28 @@ PROFILES = {
 }
 
 
+# Repository root: tools/enhancement/color_grade.py -> parents[2]
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _lut_dir() -> Path:
+    """User LUT drop folder, mirroring the music_library/ convention."""
+    env = os.environ.get("LUT_LIBRARY_DIR")
+    return Path(env).expanduser().resolve() if env else _PROJECT_ROOT / "luts"
+
+
+def available_luts() -> dict[str, str]:
+    """Installed .cube LUTs by name (filename stem) -> absolute path."""
+    directory = _lut_dir()
+    if not directory.is_dir():
+        return {}
+    return {
+        path.stem: str(path)
+        for path in sorted(directory.glob("*.cube"))
+        if path.is_file()
+    }
+
+
 class ColorGrade(BaseTool):
     name = "color_grade"
     version = "0.1.0"
@@ -106,9 +129,21 @@ class ColorGrade(BaseTool):
                 "enum": list(PROFILES.keys()),
                 "default": "cinematic_warm",
             },
+            "lut": {
+                "type": "string",
+                "description": (
+                    "Name of an installed .cube LUT (the filename without its extension), "
+                    "resolved from the LUT_LIBRARY_DIR env var or '<project root>/luts/'. "
+                    "Preferred over lut_path — the agent should not need to know where the "
+                    "file lives. get_info() lists what is installed."
+                ),
+            },
             "lut_path": {
                 "type": "string",
-                "description": "Path to external .cube LUT file",
+                "description": (
+                    "Explicit path to a .cube LUT file. Use `lut` instead when the file is "
+                    "in the drop folder."
+                ),
             },
             "intensity": {
                 "type": "number",
@@ -124,7 +159,7 @@ class ColorGrade(BaseTool):
     }
 
     resource_profile = ResourceProfile(cpu_cores=2, ram_mb=1024, vram_mb=0, disk_mb=2000)
-    idempotency_key_fields = ["input_path", "profile", "lut_path", "intensity"]
+    idempotency_key_fields = ["input_path", "profile", "lut", "lut_path", "intensity"]
     side_effects = ["writes graded video to output_path"]
     user_visible_verification = [
         "Compare graded output with original for color accuracy",
@@ -144,7 +179,7 @@ class ColorGrade(BaseTool):
 
         vf = self._build_filter(inputs)
         if not vf:
-            return ToolResult(success=False, error="No profile, lut_path, or custom_vf specified")
+            return ToolResult(success=False, error="No profile, lut, lut_path, or custom_vf specified")
 
         start = time.time()
 
@@ -170,7 +205,12 @@ class ColorGrade(BaseTool):
                 "input": str(input_path),
                 "output": str(output_path),
                 "profile": inputs.get("profile"),
-                "lut": inputs.get("lut_path"),
+                # Record both, so the asset manifest can reproduce the grade even
+                # if the drop folder moves.
+                "lut": inputs.get("lut"),
+                "lut_path": inputs.get("lut_path") or available_luts().get(
+                    str(inputs.get("lut", "")).strip()
+                ),
                 "intensity": inputs.get("intensity", 1.0),
                 "filter": vf,
             },
@@ -182,7 +222,19 @@ class ColorGrade(BaseTool):
         if "custom_vf" in inputs:
             return inputs["custom_vf"]
 
+        # A named LUT from the drop folder beats a hardcoded path — the agent
+        # should be able to say "kodak_2383" without knowing where it lives.
+        lut_name = inputs.get("lut")
         lut_path = inputs.get("lut_path")
+        if lut_name and not lut_path:
+            found = available_luts().get(str(lut_name).strip())
+            if not found:
+                names = ", ".join(sorted(available_luts())) or "none installed"
+                raise ValueError(
+                    f"LUT '{lut_name}' not found in {_lut_dir()}. Available: {names}"
+                )
+            lut_path = found
+
         if lut_path and Path(lut_path).exists():
             safe_path = str(Path(lut_path).resolve()).replace("\\", "/").replace(":", "\\:")
             return f"lut3d='{safe_path}'"

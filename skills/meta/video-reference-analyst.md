@@ -373,7 +373,7 @@ After sample approval, the agent MUST enter the pipeline. This is not optional.
 2. Execute **stage by stage** in order — research → proposal → script →
    scene_plan → assets → edit → compose → publish
 3. Before EACH stage, read its director skill from
-   `skills/pipelines/<pipeline>/<stage>-director.md`
+   the stage's `skill:` field from the manifest, resolved under `skills/`
 4. Produce the required artifacts at each stage
 5. Hit every checkpoint where `checkpoint_required: true`
 6. Get user approval where `human_approval_default: true`

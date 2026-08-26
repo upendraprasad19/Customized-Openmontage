@@ -26,7 +26,7 @@ Agent reads pipeline manifest (YAML) → reads stage director skill (MD)
 - **Pipeline manifests:** `pipeline_defs/`
 - **Artifact schemas:** `schemas/artifacts/`
 - **Style playbooks:** `styles/*.yaml` (schema: `schemas/styles/playbook.schema.json`)
-- **Stage director skills:** `skills/pipelines/<pipeline>/<stage>-director.md`
+- **Stage director skills:** path comes from each stage's `skill:` field in the manifest, resolved under `skills/` (usually `skills/pipelines/<pipeline>/<stage>-director.md` — note `animated-explainer` maps to `pipelines/explainer/`)
 - **Meta skills:** `skills/meta/*.md` (reviewer, checkpoint-protocol, skill-creator)
 - **Architecture deep-dive:** `docs/ARCHITECTURE.md`
 
@@ -88,25 +88,13 @@ Each tool's `agent_skills[]` field bridges Layer 1 → Layer 3. See `skills/INDE
 
 ## Available Pipelines
 
-| Pipeline | Manifest | Type |
-|----------|----------|------|
-| `talking-head` | `pipeline_defs/talking-head.yaml` | Footage-based |
-| `animated-explainer` | `pipeline_defs/animated-explainer.yaml` | AI-generated |
-| `screen-demo` | `pipeline_defs/screen-demo.yaml` | Screen-recording |
-| `clip-factory` | `pipeline_defs/clip-factory.yaml` | Short-form batch extraction |
-| `podcast-repurpose` | `pipeline_defs/podcast-repurpose.yaml` | Podcast repurposing |
-| `cinematic` | `pipeline_defs/cinematic.yaml` | Cinematic edit |
-| `animation` | `pipeline_defs/animation.yaml` | Animation-first |
-| `character-animation` | `pipeline_defs/character-animation.yaml` | Local rigged character animation |
-| `hybrid` | `pipeline_defs/hybrid.yaml` | Source-plus-support hybrid |
-| `avatar-spokesperson` | `pipeline_defs/avatar-spokesperson.yaml` | Avatar presenter |
-| `localization-dub` | `pipeline_defs/localization-dub.yaml` | Localization and dubbing |
-| `framework-smoke` | `pipeline_defs/framework-smoke.yaml` | Test harness |
+**See [`docs/PIPELINES.md`](docs/PIPELINES.md) for the authoritative list** — all 13 pipelines, which to pick, their stages and their approval gates. It is generated from `pipeline_defs/`; this file deliberately keeps no second copy, because four documents used to hold tables that disagreed with each other and with the manifests.
+
 
 ## When Building New Pipelines
 
 1. Create a YAML manifest in `pipeline_defs/` (validated by `pipeline_manifest.schema.json`)
-2. Create stage director skills in `skills/pipelines/<pipeline-name>/` (7 skills: idea through publish)
+2. Create stage director skills and point each stage's `skill:` field at them. The convention is `skills/pipelines/<pipeline-name>/<stage>-director.md`, but the manifest field is what actually resolves — `animated-explainer` maps to `pipelines/explainer/`. Stage count varies: 5 for `documentary-montage`, 7 for brief-led, 8 for research-led, 10 for `character-animation`.
 3. Reference meta skills (reviewer, checkpoint-protocol) in the manifest
 4. Add compatible playbooks to the manifest
 5. Add contract tests in `tests/contracts/`

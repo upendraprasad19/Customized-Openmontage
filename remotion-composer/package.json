@@ -5,13 +5,15 @@
   "scripts": {
     "start": "npx remotion studio",
     "build": "npx remotion render src/index.tsx Explainer out/video.mp4",
-    "upgrade": "npx remotion upgrade"
+    "upgrade": "npx remotion upgrade",
+    "check:camera": "node scripts/check-camera-coverage.mjs"
   },
   "dependencies": {
     "@remotion/captions": "^4.0.484",
     "@remotion/cli": "^4.0.484",
     "@remotion/google-fonts": "^4.0.484",
     "@remotion/media": "^4.0.484",
+    "@remotion/motion-blur": "^4.0.484",
     "@remotion/player": "^4.0.484",
     "@remotion/transitions": "^4.0.484",
     "d3-geo": "^3.1.1",

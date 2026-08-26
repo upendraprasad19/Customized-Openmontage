@@ -28,25 +28,35 @@ import { AnimatedBackground, SlideTransition, Label } from '../../../../lib/comp
 | `PointingHand` | Animated hand emoji with slide-in and pulse |
 | `MazeDecoration` | Animated isometric grid decoration for corners |
 
-## Custom Transitions
+## Transitions
 
-The toolkit includes a transitions library at `lib/transitions/` for scene-to-scene effects beyond the official `@remotion/transitions` package.
+Scene-to-scene transitions live in `remotion-composer/src/lib/transitions.ts`, which maps
+the names allowed by `edit_decisions.schema.json` onto real `@remotion/transitions`
+presentations: `fade`, `dissolve`, `fade_to_black`, `slide` (4 directions), `wipe`
+(4 directions), `flip`, `clock_wipe`, `iris`, plus `cut`/`none` for a hard cut.
 
-### Using TransitionSeries
+The `Explainer` composition applies them automatically in `SceneLayer` — you do not wire
+transitions by hand for the standard pipeline. Names are validated by the schema enum, so an
+unsupported name fails at the artifact boundary rather than silently rendering as a fade.
+
+There is **no** custom effects library (`glitch`, `lightLeak`, `checkerboard` etc.) in this
+repo — those are HyperFrames registry blocks, not Remotion presentations. See
+`.agents/skills/hyperframes-registry/`.
+
+### Using TransitionSeries directly (atelier / bespoke compositions)
 
 ```tsx
 import { TransitionSeries, linearTiming } from '@remotion/transitions';
-// Import custom transitions from lib (adjust path based on your project location)
-import { glitch, lightLeak, clockWipe, checkerboard } from '../../../../lib/transitions';
-// Or import from @remotion/transitions for official ones
-import { slide, fade } from '@remotion/transitions/slide';
+import { resolveTransition } from './lib/transitions';
+// Or import an official presentation directly:
+import { slide } from '@remotion/transitions/slide';
 
 <TransitionSeries>
   <TransitionSeries.Sequence durationInFrames={90}>
     <TitleSlide />
   </TransitionSeries.Sequence>
   <TransitionSeries.Transition
-    presentation={glitch({ intensity: 0.8 })}
+    presentation={slide({ direction: 'from-right' })}
     timing={linearTiming({ durationInFrames: 30 })}
   />
   <TransitionSeries.Sequence durationInFrames={120}>
@@ -55,46 +65,46 @@ import { slide, fade } from '@remotion/transitions/slide';
 </TransitionSeries>
 ```
 
-### Available Custom Transitions
+### Available Transitions
 
-| Transition | Options | Best For |
-|------------|---------|----------|
-| `glitch()` | `intensity`, `slices`, `rgbShift` | Tech demos, edgy reveals, cyberpunk |
-| `rgbSplit()` | `direction`, `displacement` | Modern tech, energetic transitions |
-| `zoomBlur()` | `direction`, `blurAmount` | CTAs, high-energy moments, impact |
-| `lightLeak()` | `temperature`, `direction` | Celebrations, film aesthetic, warm moments |
-| `clockWipe()` | `startAngle`, `direction`, `segments` | Time-related content, playful reveals |
-| `pixelate()` | `maxBlockSize`, `gridSize`, `scanlines`, `glitchArtifacts`, `randomness` | Retro/gaming, digital transformations |
-| `checkerboard()` | `gridSize`, `pattern`, `stagger`, `squareAnimation` | Playful reveals, structured transitions |
+Defined in `remotion-composer/src/lib/transitions.ts`, and validated by the
+`transition_in` / `transition_out` enum in `schemas/artifacts/edit_decisions.schema.json`.
 
-**Checkerboard patterns:** `sequential`, `random`, `diagonal`, `alternating`, `spiral`, `rows`, `columns`, `center-out`, `corners-in`
+| Name | Renders as | Best for |
+|------|-----------|----------|
+| `cut`, `none` | Hard cut, no overlap | The default. Most cuts should be cuts |
+| `dissolve`, `fade` | True crossfade, both scenes visible | Time passage, emotional sibling shots |
+| `fade_to_black`, `fade_in`, `fade_out` | Dip through the background | Act breaks, opening and closing |
+| `slide`, `slide_left/right/up/down` | New scene pushes the old out | Lateral moves, list progressions |
+| `wipe`, `wipe_left/right/up/down` | New scene sweeps over the old | Location or topic changes |
+| `flip` | 3D card flip | Before/after, comparisons |
+| `clock_wipe` | Radial sweep | Time-related content |
+| `iris` | Circular mask from centre | Focus onto one subject, classic outros |
+
+An unsupported name is rejected by the schema rather than silently rendering as a fade —
+that silent degradation is why every transition used to look identical.
+
+Effects like glitch, RGB split, light leak, pixelate and checkerboard are **HyperFrames
+registry blocks**, not Remotion presentations — see `.agents/skills/hyperframes-registry/`.
 
 ### Transition Examples
 
 ```tsx
-// Tech/cyberpunk feel
-glitch({ intensity: 0.8, slices: 8, rgbShift: true })
+// Time passage between two related shots
+resolveTransition('dissolve', { width, height })
 
-// Warm celebration
-lightLeak({ temperature: 'warm', direction: 'right' })
+// Act break — dip through the background
+resolveTransition('fade_to_black', { width, height })
 
-// High energy zoom
-zoomBlur({ direction: 'in', blurAmount: 20 })
+// Topic change with direction
+resolveTransition('wipe_left', { width, height })
 
-// Chromatic aberration
-rgbSplit({ direction: 'diagonal', displacement: 30 })
-
-// Clock sweep reveal
-clockWipe({ direction: 'clockwise', startAngle: 0 })
-
-// Retro pixelation
-pixelate({ maxBlockSize: 50, glitchArtifacts: true })
-
-// Checkerboard patterns
-checkerboard({ pattern: 'diagonal', gridSize: 8 })
-checkerboard({ pattern: 'spiral', gridSize: 10 })
-checkerboard({ pattern: 'center-out', squareAnimation: 'scale' })
+// Focus down onto one subject / classic outro
+resolveTransition('iris', { width, height })
 ```
+
+In the standard pipeline you never call this directly — set `transition_in` on the cut and
+`SceneLayer` resolves it.
 
 ### Transition Duration Guidelines
 
@@ -105,14 +115,6 @@ checkerboard({ pattern: 'center-out', squareAnimation: 'scale' })
 | Dramatic | 50-60 | Slow reveals |
 | Glitch effects | 20-30 | Should feel sudden |
 | Light leak | 45-60 | Needs time to sweep |
-
-### Preview Transitions
-
-Run the showcase gallery to see all transitions:
-
-```bash
-cd showcase/transitions && npm run studio
-```
 
 ## Toolkit Best Practices
 
